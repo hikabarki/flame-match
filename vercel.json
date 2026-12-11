@@ -1,0 +1,11 @@
+{
+  "framework": "fastapi",
+  "regions": [
+    "icn1"
+  ],
+  "functions": {
+    "main.py": {
+      "includeFiles": "static/**"
+    }
+  }
+}
