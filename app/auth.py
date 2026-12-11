@@ -1,10 +1,15 @@
 """Supabase Auth REST adapter. Access tokens are verified by Auth, never decoded as trust."""
 import httpx
+import base64
+import hashlib
+import secrets
+from urllib.parse import urlencode
 from fastapi import HTTPException, Response
 from uuid import UUID
 
 ACCESS = 'flame_access'
 REFRESH = 'flame_refresh'
+PKCE = 'flame_google_verifier'
 
 
 class Auth:
@@ -56,6 +61,38 @@ class Auth:
 
     def login(self, data):
         return self.call('POST', 'token?grant_type=password', {'email': str(data.email), 'password': data.password})
+
+    def google_start(self, response):
+        if not self.settings.ready:
+            raise HTTPException(503, 'Application configuration is incomplete.')
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+        response.set_cookie(PKCE, verifier, max_age=600, httponly=True,
+                            secure=self.settings.secure, samesite='lax', path='/api/auth/google/callback')
+        params = urlencode({'provider': 'google', 'redirect_to': self.settings.origin + '/api/auth/google/callback',
+                            'code_challenge': challenge, 'code_challenge_method': 's256'})
+        return self.settings.supabase_url + '/auth/v1/authorize?' + params
+
+    def google_exchange(self, code, verifier):
+        if not code or not verifier:
+            raise HTTPException(400, 'Restart Google sign-in.')
+        return self.call('POST', 'token?grant_type=pkce', {'auth_code': code, 'code_verifier': verifier})
+
+    def recover(self, email):
+        try:
+            self.call('POST', 'recover', {'email': str(email)})
+        except HTTPException as exc:
+            # Do not reveal whether an account exists.
+            if exc.status_code not in (400, 401, 404, 429):
+                raise
+
+    def reset_password(self, token_hash, password):
+        session = self.call('POST', 'verify', {'token_hash': token_hash, 'type': 'recovery'})
+        token = session.get('access_token')
+        self.user(token)
+        self.call('PUT', 'user', {'password': password}, token=token)
+        # No browser session is issued from a recovery link.
+        self.call('POST', 'logout?scope=global', token=token)
 
     def refresh(self, token):
         if not token:

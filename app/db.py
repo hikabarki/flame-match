@@ -45,15 +45,18 @@ def serialize(row, own=False, email=None):
     return d
 
 
-def ensure_profile(c, user):
+def ensure_profile(c, user, onboarding=None):
     row = one(c, 'SELECT id FROM flame.profiles WHERE auth_id=%s', (user['id'],))
     if not row:
         # User-editable metadata is ONLY onboarding input, never an authorization claim.
         meta = user.get('user_metadata') or {}
         try:
-            if meta.get('adult_consent') is not True:
-                raise ValueError('consent')
-            data = Profile.model_validate(meta['flame_profile'])
+            if onboarding is not None:
+                data = onboarding.profile()
+            else:
+                if meta.get('adult_consent') is not True:
+                    raise ValueError('consent')
+                data = Profile.model_validate(meta['flame_profile'])
         except (ValueError, KeyError, TypeError):
             raise HTTPException(409, 'Complete registration before signing in.') from None
         c.execute('''INSERT INTO flame.profiles(auth_id,name,dob,gender,interested,city,bio,interests,min_age,max_age,active)

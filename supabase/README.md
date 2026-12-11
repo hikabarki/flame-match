@@ -13,3 +13,13 @@ This directory is a source-only migration and least-privilege role configuration
 For local CI, `tests/test_postgres.py` uses a disposable PostgreSQL database with a minimal fake `auth.users` table; the CI workflow runs DDL and role setup. This validates SQL behavior but does not validate live Supabase Auth or its pooler.
 
 References: https://supabase.com/docs/guides/database/connecting-to-postgres and https://supabase.com/docs/guides/database/postgres/row-level-security.
+
+## Google and email authentication
+
+Google is the only intended social provider; email/password remains enabled for any valid email domain. Disable other OAuth providers and anonymous sign-in. Require email confirmation and a minimum password length of 10. Configure Google OAuth in Google Cloud (web application), authorized redirect URI `https://lpuhvkfphsxohffcrplv.supabase.co/auth/v1/callback`, and enter the OAuth client ID and secret in Supabase Authentication > Providers > Google. Keep credentials out of Git. Allow the exact app origin plus `/api/auth/google/callback` in Supabase Auth URL Configuration (localhost for development and the final HTTPS origin for production). Google uses server-generated PKCE with a short-lived HttpOnly verifier cookie; new users complete adult-only onboarding before discovery. Email signup uses the standard confirmation flow. Configure the **Reset password** email template to use the following link (fragment keeps recovery token out of app request logs):
+
+```html
+<a href="{{ .SiteURL }}/#reset={{ .TokenHash }}">Reset password</a>
+```
+
+Use custom SMTP for real user delivery and set appropriate auth rate limits. Test Google signup, existing account linking, email confirmation, recovery expiration/replay, and logout on a deployed staging origin. Google-only users can set a password through recovery before using the existing password-confirmed account deletion. The server never exposes access/refresh tokens to JavaScript.

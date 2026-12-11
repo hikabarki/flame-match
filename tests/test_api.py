@@ -120,3 +120,31 @@ def test_match_lookup_rejects_nonparticipant():
     c=Mock(); c.execute.return_value.fetchone.return_value=None
     with pytest.raises(HTTPException) as err: db.match_for(c,1,99)
     assert err.value.status_code==404
+
+
+def test_recovery_and_reset(client):
+    a=Mock(); app.dependency_overrides[auth]=lambda:a
+    assert write(client,'/api/auth/recover',{'email':'user@example.com'}).status_code==200
+    a.recover.assert_called_once()
+    assert write(client,'/api/auth/reset',{'token_hash':'x'*32,'password':'short'}).status_code==422
+    assert write(client,'/api/auth/reset',{'token_hash':'x'*32,'password':'New-password-123'}).status_code==200
+    a.reset_password.assert_called_once_with('x'*32,'New-password-123')
+
+
+def test_google_start_pkce_cookie(client):
+    from app.auth import Auth
+    from app.config import Settings
+    a=Auth(Settings('https://example.supabase.co','public','secret','postgresql://placeholder','https://testserver',True))
+    app.dependency_overrides[auth]=lambda:a
+    r=write(client,'/api/auth/google',{})
+    assert r.status_code==200 and 'provider=google' in r.json()['url']
+    assert 'code_challenge_method=s256' in r.json()['url']
+    assert 'HttpOnly' in r.headers['set-cookie'] and 'SameSite=lax' in r.headers['set-cookie']
+    assert 'code_verifier' not in r.json()['url']
+
+
+def test_onboarding_requires_adult_consent(client):
+    app.dependency_overrides[identity]=lambda:USER
+    app.dependency_overrides[connection]=lambda:Mock()
+    payload={'name':'Morgan','dob':'1995-01-01','gender':'man','adult_consent':False}
+    assert write(client,'/api/onboard',payload).status_code==422

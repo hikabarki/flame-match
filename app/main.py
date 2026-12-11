@@ -2,11 +2,11 @@
 from pathlib import Path
 from fastapi import FastAPI, Request, Response, Depends, HTTPException, Path as ApiPath, Query
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, RedirectResponse
 from typing import Annotated
 from uuid import uuid4
 from .config import Settings
-from .auth import Auth, ACCESS, REFRESH
+from .auth import Auth, ACCESS, REFRESH, PKCE
 from . import db, models, images
 
 ROOT=Path(__file__).resolve().parent.parent
@@ -116,8 +116,51 @@ def register(data: models.Registration, a=Depends(auth)):
 @app.post('/api/login')
 def login(data:models.Login,response:Response,a=Depends(auth),c=Depends(connection)):
     session=a.login(data); user=a.user(session.get('access_token'))
-    me=db.ensure_profile(c,user)
+    try: me=db.ensure_profile(c,user)
+    except HTTPException as exc:
+        if exc.status_code!=409: raise
+        a.cookies(response,session)
+        return {'user':None,'onboarding_required':True}
     a.cookies(response,session)
+    return {'user':db.serialize(me,True,user['email'])}
+
+
+@app.post('/api/auth/google')
+def google_start(response:Response,a=Depends(auth)):
+    return {'url':a.google_start(response)}
+
+
+@app.get('/api/auth/google/callback',include_in_schema=False)
+def google_callback(request:Request,a=Depends(auth),code:str='',error:str=''):
+    response=RedirectResponse('/',status_code=303)
+    try:
+        if error: raise HTTPException(400,'Google sign-in cancelled.')
+        session=a.google_exchange(code,request.cookies.get(PKCE))
+        a.user(session.get('access_token'))
+        a.cookies(response,session)
+    except HTTPException:
+        response=RedirectResponse('/#auth-error',status_code=303)
+    response.delete_cookie(PKCE,path='/api/auth/google/callback',httponly=True,
+                           secure=a.settings.secure,samesite='lax')
+    return response
+
+
+@app.post('/api/auth/recover')
+def recover(data:models.Recovery,a=Depends(auth)):
+    a.recover(data.email)
+    return {'ok':True}
+
+
+@app.post('/api/auth/reset')
+def password_reset(data:models.PasswordReset,response:Response,a=Depends(auth)):
+    a.reset_password(data.token_hash,data.password)
+    a.clear(response)
+    return {'ok':True}
+
+
+@app.post('/api/onboard',status_code=201)
+def onboard(data:models.Onboarding,user=Depends(identity),c=Depends(connection)):
+    me=db.ensure_profile(c,user,data)
     return {'user':db.serialize(me,True,user['email'])}
 
 
@@ -148,7 +191,11 @@ def me(request:Request,a=Depends(auth),s=Depends(settings)):
         if request.cookies.get(REFRESH): raise HTTPException(401,'Refresh required.')
         return {'user':None,'demo_enabled':False}
     user=a.user(token)
-    with db.connect(s) as c: result=db.serialize(db.ensure_profile(c,user),True,user['email'])
+    with db.connect(s) as c:
+        try: result=db.serialize(db.ensure_profile(c,user),True,user['email'])
+        except HTTPException as exc:
+            if exc.status_code!=409: raise
+            return {'user':None,'onboarding_required':True,'demo_enabled':False}
     return {'user':result,'demo_enabled':False}
 
 

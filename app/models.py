@@ -60,6 +60,22 @@ class Registration(Profile):
         return Profile.model_validate(self.model_dump(exclude={'email', 'password', 'adult_consent'}))
 
 
+class Onboarding(Profile):
+    adult_consent: Literal[True]
+
+    def profile(self):
+        return Profile.model_validate(self.model_dump(exclude={'adult_consent'}))
+
+
+class Recovery(Input):
+    email: EmailStr
+
+
+class PasswordReset(Input):
+    token_hash: Annotated[str, StringConstraints(min_length=16, max_length=512)]
+    password: Password
+
+
 class Swipe(Input):
     target: Id
     decision: Literal['like', 'pass']
